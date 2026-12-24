@@ -4,6 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
   <title>MINEDUEL</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
   <style>
     :root {
       --bg: #060a13;
@@ -43,6 +44,7 @@
     }
 
     .app {
+      position: relative;
       width: 100%;
       max-width: 420px;
       background: linear-gradient(180deg, rgba(19, 33, 61, 0.94) 0%, rgba(9, 15, 28, 0.99) 100%);
@@ -56,8 +58,10 @@
     }
 
     .header {
+      position: relative;
       text-align: center;
       margin-bottom: 14px;
+      padding: 0 40px;
     }
 
     .title {
@@ -69,6 +73,39 @@
       -webkit-background-clip: text;
       -webkit-text-fill-color: transparent;
       filter: drop-shadow(0 0 14px rgba(34, 211, 238, 0.45));
+    }
+
+    .mute-btn {
+      position: absolute;
+      top: 50%;
+      right: 0;
+      transform: translateY(-50%);
+      width: 36px;
+      height: 36px;
+      border-radius: 12px;
+      border: 1px solid rgba(34, 211, 238, 0.3);
+      background: rgba(6, 10, 19, 0.85);
+      color: var(--cyan);
+      font-size: 1rem;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: background 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
+    }
+
+    .mute-btn:hover {
+      background: rgba(34, 211, 238, 0.16);
+      border-color: var(--cyan);
+    }
+
+    .mute-btn:active {
+      transform: translateY(-50%) scale(0.94);
+    }
+
+    .mute-btn.muted {
+      color: var(--muted);
+      border-color: rgba(148, 163, 184, 0.22);
     }
 
     .stats {
@@ -434,6 +471,7 @@
   <main class="app">
     <header class="header">
       <h1 class="title">MINEDUEL</h1>
+      <button class="mute-btn" id="mute-btn" type="button" aria-label="Mute sound" title="Mute / Unmute">🔊</button>
     </header>
 
     <section class="stats" aria-label="Game stats">
@@ -487,6 +525,169 @@
     const statusEl = document.getElementById("status");
     const cashoutBtn = document.getElementById("cashout-btn");
     const playAgainBtn = document.getElementById("play-again-btn");
+    const muteBtn = document.getElementById("mute-btn");
+
+    // Telegram WebApp setup & Haptics
+    const tg = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
+    if (tg) {
+      try {
+        tg.ready();
+        tg.expand();
+      } catch (_) {}
+    }
+
+    function hapticImpact(style) {
+      try {
+        if (tg && tg.HapticFeedback) {
+          tg.HapticFeedback.impactOccurred(style);
+          return;
+        }
+      } catch (_) {}
+      if (navigator.vibrate) {
+        if (style === "heavy") navigator.vibrate([45, 25, 65]);
+        else if (style === "light") navigator.vibrate(14);
+      }
+    }
+
+    function hapticNotification(type) {
+      try {
+        if (tg && tg.HapticFeedback) {
+          tg.HapticFeedback.notificationOccurred(type);
+          return;
+        }
+      } catch (_) {}
+      if (navigator.vibrate && type === "success") {
+        navigator.vibrate([25, 35, 55]);
+      }
+    }
+
+    // Web Audio API Synthesizer (no external files)
+    let isMuted = false;
+    let audioCtx = null;
+
+    function getAudioCtx() {
+      if (isMuted) return null;
+      const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+      if (!AudioContextClass) return null;
+      if (!audioCtx) {
+        audioCtx = new AudioContextClass();
+      }
+      if (audioCtx.state === "suspended") {
+        audioCtx.resume().catch(() => {});
+      }
+      return audioCtx;
+    }
+
+    function playChime(comboIndex = 0) {
+      const ctx = getAudioCtx();
+      if (!ctx) return;
+      const now = ctx.currentTime;
+      const baseFreq = 587.33 * Math.pow(1.045, Math.min(comboIndex, 12)); // D5 rising
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(baseFreq, now);
+      osc.frequency.exponentialRampToValueAtTime(baseFreq * 1.25, now + 0.08);
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.linearRampToValueAtTime(0.14, now + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.24);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.25);
+    }
+
+    function playBonusSound(kind) {
+      const ctx = getAudioCtx();
+      if (!ctx) return;
+      const now = ctx.currentTime;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      if (kind === "shield") {
+        osc.type = "triangle";
+        osc.frequency.setValueAtTime(340, now);
+        osc.frequency.exponentialRampToValueAtTime(760, now + 0.18);
+      } else {
+        // Radar sonar ping
+        osc.type = "sine";
+        osc.frequency.setValueAtTime(980, now);
+        osc.frequency.exponentialRampToValueAtTime(1480, now + 0.09);
+        osc.frequency.exponentialRampToValueAtTime(880, now + 0.24);
+      }
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.linearRampToValueAtTime(0.16, now + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.28);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.3);
+    }
+
+    function playExplosionSound() {
+      const ctx = getAudioCtx();
+      if (!ctx) return;
+      const now = ctx.currentTime;
+      const duration = 0.48;
+      const bufferSize = Math.floor(ctx.sampleRate * duration);
+      const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+      const data = buffer.getChannelData(0);
+      for (let i = 0; i < bufferSize; i++) {
+        data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / bufferSize, 1.8);
+      }
+
+      const noise = ctx.createBufferSource();
+      noise.buffer = buffer;
+
+      const filter = ctx.createBiquadFilter();
+      filter.type = "lowpass";
+      filter.frequency.setValueAtTime(520, now);
+      filter.frequency.exponentialRampToValueAtTime(70, now + duration);
+
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.32, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
+
+      noise.connect(filter);
+      filter.connect(gain);
+      gain.connect(ctx.destination);
+      noise.start(now);
+      noise.stop(now + duration);
+    }
+
+    function playWinFanfare() {
+      const ctx = getAudioCtx();
+      if (!ctx) return;
+      const notes = [523.25, 659.25, 783.99, 1046.5]; // C5, E5, G5, C6
+      notes.forEach((freq, i) => {
+        const now = ctx.currentTime + i * 0.085;
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = "triangle";
+        osc.frequency.setValueAtTime(freq, now);
+        gain.gain.setValueAtTime(0.001, now);
+        gain.gain.linearRampToValueAtTime(0.15, now + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.34);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now);
+        osc.stop(now + 0.36);
+      });
+    }
+
+    function updateMuteUI() {
+      muteBtn.textContent = isMuted ? "🔇" : "🔊";
+      muteBtn.classList.toggle("muted", isMuted);
+      muteBtn.setAttribute("aria-label", isMuted ? "Unmute sound" : "Mute sound");
+    }
+
+    muteBtn.addEventListener("click", () => {
+      isMuted = !isMuted;
+      updateMuteUI();
+      if (!isMuted) {
+        getAudioCtx();
+        playChime(2);
+      }
+    });
 
     let bombPositions = new Set();
     let shieldPosition = null;
@@ -598,7 +799,6 @@
         return;
       }
 
-      // Random cash-out chance once bot has accumulated points
       const cashOutChance = Math.min(0.55, 0.14 + botDiamonds * 0.09);
       if (botScore > 0 && Math.random() < cashOutChance) {
         botDone = true;
@@ -620,7 +820,6 @@
         return;
       }
 
-      // Randomly hit a bomb on ~18% of ticks if any remain unopened
       const hitBomb = bombUnopened.length > 0 && Math.random() < 0.18;
       if (hitBomb) {
         const bombIdx = bombUnopened[Math.floor(Math.random() * bombUnopened.length)];
@@ -641,7 +840,6 @@
         return;
       }
 
-      // Open a safe cell
       const pick = safeUnopened[Math.floor(Math.random() * safeUnopened.length)];
       botOpened.add(pick);
       botDiamonds += 1;
@@ -766,6 +964,7 @@
 
     function handleTileClick(tile, index) {
       if (gameOver || tile.disabled) return;
+      getAudioCtx();
 
       if (!roundStarted) {
         roundStarted = true;
@@ -783,12 +982,16 @@
           tile.classList.add("burnt-bomb");
           timeLeft = ROUND_SECONDS;
           statusEl.textContent = "Shield saved you! Bomb burnt";
+          hapticImpact("medium");
+          playExplosionSound();
           updateTimerUI();
           return;
         }
 
         tile.textContent = "💣";
         tile.classList.add("bomb");
+        hapticImpact("heavy");
+        playExplosionSound();
         endGame("bomb");
         return;
       }
@@ -806,14 +1009,20 @@
         tile.textContent = "🛡️";
         tile.classList.add("shield");
         statusEl.textContent = `Shield active! (${diamondsFound}/${TOTAL_DIAMONDS})`;
+        hapticImpact("light");
+        playBonusSound("shield");
       } else if (index === radarPosition) {
         tile.textContent = "📡";
         tile.classList.add("radar");
+        hapticImpact("light");
+        playBonusSound("radar");
         triggerRadar(index);
       } else {
         tile.textContent = "💎";
         tile.classList.add("diamond");
         statusEl.textContent = `${diamondsFound}/${TOTAL_DIAMONDS} diamonds${hasShield ? " • 🛡️" : ""}`;
+        hapticImpact("light");
+        playChime(diamondsFound - 1);
       }
 
       updateTimerUI();
@@ -845,6 +1054,7 @@
 
       if (reason === "cashed" || reason === "cleared") {
         const prefix = reason === "cleared" ? "Board cleared!" : "Cashed out";
+        const wonDuel = score >= botScore;
         const duelText =
           score > botScore
             ? `You win (${score} vs ${botScore})`
@@ -852,8 +1062,12 @@
               ? `Bot wins (${botScore} vs ${score})`
               : `Tie (${score})`;
         statusEl.textContent = `${prefix} ${score} pts • ${duelText}`;
-        statusEl.className = score >= botScore ? "status win" : "status lose";
+        statusEl.className = wonDuel ? "status win" : "status lose";
         cashoutBtn.textContent = `Cashed • ${score}`;
+        if (wonDuel) {
+          hapticNotification("success");
+          playWinFanfare();
+        }
       } else if (reason === "timeout") {
         score = 0;
         scoreEl.textContent = score;
@@ -877,6 +1091,7 @@
     });
 
     playAgainBtn.addEventListener("click", initGame);
+    updateMuteUI();
     initGame();
   </script>
 </body>
