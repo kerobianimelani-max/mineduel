@@ -172,7 +172,7 @@
       background: rgba(6, 10, 19, 0.92);
       border: 1px solid rgba(148, 163, 184, 0.12);
       overflow: hidden;
-      margin-bottom: 14px;
+      margin-bottom: 10px;
     }
 
     .timer-fill {
@@ -186,6 +186,43 @@
     .timer-fill.urgent {
       background: linear-gradient(90deg, #ef4444, var(--red));
       box-shadow: 0 0 16px rgba(255, 42, 85, 0.9);
+    }
+
+    .difficulty-bar {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 6px;
+      margin-bottom: 10px;
+    }
+
+    .diff-btn {
+      padding: 7px 6px;
+      border-radius: 11px;
+      border: 1px solid rgba(148, 163, 184, 0.22);
+      background: rgba(6, 10, 19, 0.78);
+      color: var(--muted);
+      font-size: 0.68rem;
+      font-weight: 800;
+      letter-spacing: 0.3px;
+      cursor: pointer;
+      transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
+    }
+
+    .diff-btn:hover:not(:disabled) {
+      color: var(--text);
+      border-color: rgba(34, 211, 238, 0.55);
+    }
+
+    .diff-btn.active {
+      color: var(--cyan);
+      border-color: var(--cyan);
+      background: rgba(34, 211, 238, 0.14);
+      box-shadow: 0 0 12px rgba(34, 211, 238, 0.28);
+    }
+
+    .diff-btn:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
     }
 
     .grid {
@@ -497,6 +534,12 @@
       <div class="timer-fill" id="timer-fill"></div>
     </div>
 
+    <div class="difficulty-bar" id="difficulty-bar" role="group" aria-label="Difficulty selector">
+      <button class="diff-btn" type="button" data-bombs="3" data-step="0.15">3 Bombs (Easy)</button>
+      <button class="diff-btn active" type="button" data-bombs="5" data-step="0.25">5 Bombs (Normal)</button>
+      <button class="diff-btn" type="button" data-bombs="10" data-step="0.50">10 Bombs (HARD)</button>
+    </div>
+
     <div class="grid" id="grid" role="grid" aria-label="MINEDUEL 5 by 5 grid"></div>
 
     <div class="status" id="status">Tap a tile to start vs Bot</div>
@@ -510,8 +553,6 @@
   <script>
     const GRID_SIZE = 5;
     const TOTAL_TILES = GRID_SIZE * GRID_SIZE;
-    const BOMB_COUNT = 5;
-    const TOTAL_DIAMONDS = TOTAL_TILES - BOMB_COUNT;
     const ROUND_SECONDS = 15;
     const BASE_POINTS = 10;
     const BOT_TICK_MS = 1200;
@@ -526,6 +567,7 @@
     const cashoutBtn = document.getElementById("cashout-btn");
     const playAgainBtn = document.getElementById("play-again-btn");
     const muteBtn = document.getElementById("mute-btn");
+    const diffButtons = Array.from(document.querySelectorAll(".diff-btn"));
 
     // Telegram WebApp setup & Haptics
     const tg = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
@@ -582,7 +624,7 @@
       const ctx = getAudioCtx();
       if (!ctx) return;
       const now = ctx.currentTime;
-      const baseFreq = 587.33 * Math.pow(1.045, Math.min(comboIndex, 12)); // D5 rising
+      const baseFreq = 587.33 * Math.pow(1.045, Math.min(comboIndex, 12));
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = "sine";
@@ -608,7 +650,6 @@
         osc.frequency.setValueAtTime(340, now);
         osc.frequency.exponentialRampToValueAtTime(760, now + 0.18);
       } else {
-        // Radar sonar ping
         osc.type = "sine";
         osc.frequency.setValueAtTime(980, now);
         osc.frequency.exponentialRampToValueAtTime(1480, now + 0.09);
@@ -657,7 +698,7 @@
     function playWinFanfare() {
       const ctx = getAudioCtx();
       if (!ctx) return;
-      const notes = [523.25, 659.25, 783.99, 1046.5]; // C5, E5, G5, C6
+      const notes = [523.25, 659.25, 783.99, 1046.5];
       notes.forEach((freq, i) => {
         const now = ctx.currentTime + i * 0.085;
         const osc = ctx.createOscillator();
@@ -689,6 +730,11 @@
       }
     });
 
+    // Difficulty state
+    let bombCount = 5;
+    let multStep = 0.25;
+    let totalDiamonds = TOTAL_TILES - bombCount;
+
     let bombPositions = new Set();
     let shieldPosition = null;
     let radarPosition = null;
@@ -710,7 +756,26 @@
     let botMultiplier = 1.0;
     let botOpened = new Set();
     let botDone = false;
-    let botOutcome = "playing"; // "playing" | "cashed" | "busted"
+    let botOutcome = "playing";
+
+    function setDifficultyLocked(locked) {
+      diffButtons.forEach((btn) => {
+        btn.disabled = locked;
+      });
+    }
+
+    diffButtons.forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (roundStarted && !gameOver) return;
+        bombCount = Number(btn.dataset.bombs);
+        multStep = Number(btn.dataset.step);
+        totalDiamonds = TOTAL_TILES - bombCount;
+
+        diffButtons.forEach((b) => b.classList.toggle("active", b === btn));
+        hapticImpact("light");
+        initGame();
+      });
+    });
 
     function formatMult(val) {
       return `${val.toFixed(2).replace(/\.00$/, ".0")}x`;
@@ -844,7 +909,7 @@
       botOpened.add(pick);
       botDiamonds += 1;
       botScore += Math.round(BASE_POINTS * botMultiplier);
-      botMultiplier = Number((1 + botDiamonds * 0.25).toFixed(2));
+      botMultiplier = Number((1 + botDiamonds * multStep).toFixed(2));
       updateBotUI();
 
       const tile = gridEl.querySelectorAll(".tile")[pick];
@@ -907,10 +972,13 @@
       stopTimer();
       stopBot();
       clearRadarHighlight();
+      setDifficultyLocked(false);
+
       bombPositions.clear();
       shieldPosition = null;
       radarPosition = null;
       hasShield = false;
+      totalDiamonds = TOTAL_TILES - bombCount;
 
       score = 0;
       diamondsFound = 0;
@@ -926,7 +994,7 @@
       botDone = false;
       botOutcome = "playing";
 
-      while (bombPositions.size < BOMB_COUNT) {
+      while (bombPositions.size < bombCount) {
         bombPositions.add(Math.floor(Math.random() * TOTAL_TILES));
       }
 
@@ -943,7 +1011,7 @@
 
       scoreEl.textContent = score;
       multiplierEl.textContent = formatMult(multiplier);
-      statusEl.textContent = "Tap a tile to start vs Bot";
+      statusEl.textContent = `Tap a tile to start (${bombCount} bombs)`;
       statusEl.className = "status";
       updateBotUI();
       updateTimerUI();
@@ -968,6 +1036,7 @@
 
       if (!roundStarted) {
         roundStarted = true;
+        setDifficultyLocked(true);
         startTimer();
         startBotDuel();
       }
@@ -998,7 +1067,7 @@
 
       diamondsFound += 1;
       score += Math.round(BASE_POINTS * multiplier);
-      multiplier = Number((1 + diamondsFound * 0.25).toFixed(2));
+      multiplier = Number((1 + diamondsFound * multStep).toFixed(2));
       timeLeft = ROUND_SECONDS;
 
       scoreEl.textContent = score;
@@ -1008,7 +1077,7 @@
         hasShield = true;
         tile.textContent = "🛡️";
         tile.classList.add("shield");
-        statusEl.textContent = `Shield active! (${diamondsFound}/${TOTAL_DIAMONDS})`;
+        statusEl.textContent = `Shield active! (${diamondsFound}/${totalDiamonds})`;
         hapticImpact("light");
         playBonusSound("shield");
       } else if (index === radarPosition) {
@@ -1020,7 +1089,7 @@
       } else {
         tile.textContent = "💎";
         tile.classList.add("diamond");
-        statusEl.textContent = `${diamondsFound}/${TOTAL_DIAMONDS} diamonds${hasShield ? " • 🛡️" : ""}`;
+        statusEl.textContent = `${diamondsFound}/${totalDiamonds} diamonds${hasShield ? " • 🛡️" : ""}`;
         hapticImpact("light");
         playChime(diamondsFound - 1);
       }
@@ -1028,7 +1097,7 @@
       updateTimerUI();
       updateCashoutLabel();
 
-      if (diamondsFound === TOTAL_DIAMONDS) {
+      if (diamondsFound === totalDiamonds) {
         endGame("cleared");
       }
     }
@@ -1038,6 +1107,7 @@
       stopTimer();
       stopBot();
       clearRadarHighlight();
+      setDifficultyLocked(false);
 
       const tiles = gridEl.querySelectorAll(".tile");
       tiles.forEach((tile, index) => {
