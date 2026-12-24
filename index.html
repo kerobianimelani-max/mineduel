@@ -44,7 +44,7 @@
 
     .app {
       width: 100%;
-      max-width: 400px;
+      max-width: 420px;
       background: linear-gradient(180deg, rgba(19, 33, 61, 0.94) 0%, rgba(9, 15, 28, 0.99) 100%);
       border: 1px solid var(--border);
       border-radius: 24px;
@@ -73,8 +73,8 @@
 
     .stats {
       display: grid;
-      grid-template-columns: repeat(3, 1fr);
-      gap: 9px;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 7px;
       margin-bottom: 10px;
     }
 
@@ -82,25 +82,40 @@
       background: rgba(6, 10, 19, 0.78);
       border: 1px solid rgba(148, 163, 184, 0.15);
       border-radius: 14px;
-      padding: 9px 8px;
+      padding: 9px 5px;
       text-align: center;
     }
 
     .stat-label {
       display: block;
-      font-size: 0.66rem;
+      font-size: 0.62rem;
       font-weight: 700;
-      letter-spacing: 0.9px;
+      letter-spacing: 0.7px;
       text-transform: uppercase;
       color: var(--muted);
       margin-bottom: 2px;
     }
 
     .stat-value {
-      font-size: 1.15rem;
+      font-size: 1.08rem;
       font-weight: 800;
       color: var(--cyan);
       text-shadow: 0 0 12px rgba(34, 211, 238, 0.45);
+    }
+
+    .stat-value.bot {
+      color: #f472b6;
+      text-shadow: 0 0 12px rgba(244, 114, 182, 0.45);
+    }
+
+    .stat-value.bot.cashed {
+      color: var(--emerald);
+      text-shadow: 0 0 12px rgba(16, 185, 129, 0.55);
+    }
+
+    .stat-value.bot.busted {
+      color: var(--red);
+      text-shadow: 0 0 12px rgba(255, 42, 85, 0.65);
     }
 
     .stat-value.mult {
@@ -181,6 +196,17 @@
 
     .tile:disabled {
       cursor: default;
+    }
+
+    .tile.bot-picked {
+      outline: 2px solid rgba(244, 114, 182, 0.72);
+      outline-offset: -2px;
+    }
+
+    .tile.bot-bomb {
+      background: radial-gradient(circle at 50% 50%, rgba(244, 114, 182, 0.45), rgba(69, 10, 23, 0.94));
+      border-color: #f472b6;
+      animation: explodeShake 0.45s cubic-bezier(0.36, 0.07, 0.19, 0.97);
     }
 
     .tile.diamond {
@@ -274,7 +300,7 @@
     .status {
       min-height: 22px;
       text-align: center;
-      font-size: 0.88rem;
+      font-size: 0.86rem;
       font-weight: 700;
       color: var(--cyan);
       margin-bottom: 12px;
@@ -416,6 +442,10 @@
         <strong class="stat-value" id="score">0</strong>
       </div>
       <div class="stat">
+        <span class="stat-label">Bot Score</span>
+        <strong class="stat-value bot" id="bot-score">0</strong>
+      </div>
+      <div class="stat">
         <span class="stat-label">Mult</span>
         <strong class="stat-value mult" id="multiplier">1.0x</strong>
       </div>
@@ -431,7 +461,7 @@
 
     <div class="grid" id="grid" role="grid" aria-label="MINEDUEL 5 by 5 grid"></div>
 
-    <div class="status" id="status">Tap a tile to start</div>
+    <div class="status" id="status">Tap a tile to start vs Bot</div>
 
     <section class="controls">
       <button class="cashout-btn" id="cashout-btn" type="button" disabled>Cash Out • 0</button>
@@ -446,9 +476,11 @@
     const TOTAL_DIAMONDS = TOTAL_TILES - BOMB_COUNT;
     const ROUND_SECONDS = 15;
     const BASE_POINTS = 10;
+    const BOT_TICK_MS = 1200;
 
     const gridEl = document.getElementById("grid");
     const scoreEl = document.getElementById("score");
+    const botScoreEl = document.getElementById("bot-score");
     const multiplierEl = document.getElementById("multiplier");
     const timerEl = document.getElementById("timer");
     const timerFillEl = document.getElementById("timer-fill");
@@ -470,8 +502,24 @@
     let roundStarted = false;
     let gameOver = false;
 
+    // Bot duel state
+    let botIntervalId = null;
+    let botScore = 0;
+    let botDiamonds = 0;
+    let botMultiplier = 1.0;
+    let botOpened = new Set();
+    let botDone = false;
+    let botOutcome = "playing"; // "playing" | "cashed" | "busted"
+
     function formatMult(val) {
       return `${val.toFixed(2).replace(/\.00$/, ".0")}x`;
+    }
+
+    function updateBotUI() {
+      botScoreEl.textContent = botScore;
+      botScoreEl.classList.remove("cashed", "busted");
+      if (botOutcome === "cashed") botScoreEl.classList.add("cashed");
+      if (botOutcome === "busted") botScoreEl.classList.add("busted");
     }
 
     function updateCashoutLabel() {
@@ -493,6 +541,13 @@
       if (timerId !== null) {
         clearInterval(timerId);
         timerId = null;
+      }
+    }
+
+    function stopBot() {
+      if (botIntervalId !== null) {
+        clearInterval(botIntervalId);
+        botIntervalId = null;
       }
     }
 
@@ -519,6 +574,93 @@
           endGame("timeout");
         }
       }, 1000);
+    }
+
+    function getBotCandidates() {
+      const tiles = gridEl.querySelectorAll(".tile");
+      const safeUnopened = [];
+      const bombUnopened = [];
+
+      for (let i = 0; i < TOTAL_TILES; i++) {
+        if (botOpened.has(i) || tiles[i].disabled) continue;
+        if (bombPositions.has(i)) {
+          bombUnopened.push(i);
+        } else {
+          safeUnopened.push(i);
+        }
+      }
+      return { safeUnopened, bombUnopened };
+    }
+
+    function botStep() {
+      if (gameOver || botDone) {
+        stopBot();
+        return;
+      }
+
+      // Random cash-out chance once bot has accumulated points
+      const cashOutChance = Math.min(0.55, 0.14 + botDiamonds * 0.09);
+      if (botScore > 0 && Math.random() < cashOutChance) {
+        botDone = true;
+        botOutcome = "cashed";
+        stopBot();
+        updateBotUI();
+        if (!gameOver) {
+          statusEl.textContent = `Bot cashed out ${botScore} pts! Beat it before time runs out`;
+        }
+        return;
+      }
+
+      const { safeUnopened, bombUnopened } = getBotCandidates();
+      if (safeUnopened.length === 0) {
+        botDone = true;
+        botOutcome = "cashed";
+        stopBot();
+        updateBotUI();
+        return;
+      }
+
+      // Randomly hit a bomb on ~18% of ticks if any remain unopened
+      const hitBomb = bombUnopened.length > 0 && Math.random() < 0.18;
+      if (hitBomb) {
+        const bombIdx = bombUnopened[Math.floor(Math.random() * bombUnopened.length)];
+        botOpened.add(bombIdx);
+        botScore = 0;
+        botDone = true;
+        botOutcome = "busted";
+        stopBot();
+        updateBotUI();
+
+        const bombTile = gridEl.querySelectorAll(".tile")[bombIdx];
+        if (bombTile && !bombTile.disabled) {
+          bombTile.classList.add("bot-picked", "bot-bomb");
+        }
+        if (!gameOver) {
+          statusEl.textContent = "Bot hit a bomb and busted! Cash out to win";
+        }
+        return;
+      }
+
+      // Open a safe cell
+      const pick = safeUnopened[Math.floor(Math.random() * safeUnopened.length)];
+      botOpened.add(pick);
+      botDiamonds += 1;
+      botScore += Math.round(BASE_POINTS * botMultiplier);
+      botMultiplier = Number((1 + botDiamonds * 0.25).toFixed(2));
+      updateBotUI();
+
+      const tile = gridEl.querySelectorAll(".tile")[pick];
+      if (tile && !tile.disabled) {
+        tile.classList.add("bot-picked");
+      }
+      if (!gameOver) {
+        statusEl.textContent = `Bot opened a safe cell (${botScore} pts)${hasShield ? " • 🛡️" : ""}`;
+      }
+    }
+
+    function startBotDuel() {
+      stopBot();
+      botIntervalId = setInterval(botStep, BOT_TICK_MS);
     }
 
     function getAdjacentSafeIndices(index) {
@@ -565,6 +707,7 @@
 
     function initGame() {
       stopTimer();
+      stopBot();
       clearRadarHighlight();
       bombPositions.clear();
       shieldPosition = null;
@@ -577,6 +720,13 @@
       timeLeft = ROUND_SECONDS;
       roundStarted = false;
       gameOver = false;
+
+      botScore = 0;
+      botDiamonds = 0;
+      botMultiplier = 1.0;
+      botOpened.clear();
+      botDone = false;
+      botOutcome = "playing";
 
       while (bombPositions.size < BOMB_COUNT) {
         bombPositions.add(Math.floor(Math.random() * TOTAL_TILES));
@@ -595,8 +745,9 @@
 
       scoreEl.textContent = score;
       multiplierEl.textContent = formatMult(multiplier);
-      statusEl.textContent = "Tap a tile to start";
+      statusEl.textContent = "Tap a tile to start vs Bot";
       statusEl.className = "status";
+      updateBotUI();
       updateTimerUI();
       updateCashoutLabel();
 
@@ -619,6 +770,7 @@
       if (!roundStarted) {
         roundStarted = true;
         startTimer();
+        startBotDuel();
       }
 
       tile.disabled = true;
@@ -675,6 +827,7 @@
     function endGame(reason) {
       gameOver = true;
       stopTimer();
+      stopBot();
       clearRadarHighlight();
 
       const tiles = gridEl.querySelectorAll(".tile");
@@ -690,24 +843,27 @@
         }
       });
 
-      if (reason === "cashed") {
-        statusEl.textContent = `Cashed out ${score} pts`;
-        statusEl.className = "status win";
-        cashoutBtn.textContent = `Cashed • ${score}`;
-      } else if (reason === "cleared") {
-        statusEl.textContent = `Board cleared! ${score} pts`;
-        statusEl.className = "status win";
+      if (reason === "cashed" || reason === "cleared") {
+        const prefix = reason === "cleared" ? "Board cleared!" : "Cashed out";
+        const duelText =
+          score > botScore
+            ? `You win (${score} vs ${botScore})`
+            : score < botScore
+              ? `Bot wins (${botScore} vs ${score})`
+              : `Tie (${score})`;
+        statusEl.textContent = `${prefix} ${score} pts • ${duelText}`;
+        statusEl.className = score >= botScore ? "status win" : "status lose";
         cashoutBtn.textContent = `Cashed • ${score}`;
       } else if (reason === "timeout") {
         score = 0;
         scoreEl.textContent = score;
-        statusEl.textContent = "Time's up";
+        statusEl.textContent = botScore > 0 ? `Time's up • Bot wins (${botScore})` : "Time's up";
         statusEl.className = "status lose";
         cashoutBtn.textContent = "Cash Out • 0";
       } else {
         score = 0;
         scoreEl.textContent = score;
-        statusEl.textContent = "Bomb hit";
+        statusEl.textContent = botScore > 0 ? `Bomb hit • Bot wins (${botScore})` : "Bomb hit";
         statusEl.className = "status lose";
         cashoutBtn.textContent = "Cash Out • 0";
       }
